@@ -17,7 +17,9 @@ for (const browser of target ? [target] : ['chrome', 'safari']) {
     const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
     if (browser === 'safari') {
         manifest.permissions = ['tabs', 'storage', 'scripting', 'declarativeNetRequestWithHostAccess'];
-        manifest.background = { scripts: ['compatibility.js', 'headers.js', 'safari/downloads.js', 'background.js'], persistent: false };
+        // Manifest V3 backgrounds are nonpersistent by definition; Safari's
+        // packager warns about the redundant MV2 persistent property.
+        manifest.background = { scripts: ['compatibility.js', 'headers.js', 'safari/downloads.js', 'background.js'] };
         manifest.browser_specific_settings = { safari: { strict_min_version: '26.0' } };
         delete manifest.incognito;
         delete manifest.externally_connectable;
