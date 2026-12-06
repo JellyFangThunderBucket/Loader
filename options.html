@@ -1,47 +1,30 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 <head>
-    <meta charset="utf-8"/>
-    <title>Locoloader Extension Options</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <title>Locoloader Settings</title>
+    <link rel="stylesheet" href="mobile.css">
+    <script src="compatibility.js" defer></script>
+    <script src="options.js" defer></script>
 </head>
-<style>
-    * {
-        font-family: sans-serif;
-    }
-    h3 {
-        border-bottom: solid 1px #d9d9d9;
-        padding: 0 0 5px 0;
-    }
-    label {
-        position: relative;
-        display: block;
-        padding-left: 30px;
-        margin-bottom: 5px;
-    }
-    label input {
-        position: absolute;
-        left: 0;
-        top: 0;
-    }
-    #ll-logo {
-        display: inline-block;
-        width: 32px;
-        height: auto;
-        margin-right: 10px;
-        vertical-align: middle;
-    }
-    h1 {
-        display: inline-block;
-        vertical-align: middle;
-    }
-
-</style>
 <body>
-<img id="ll-logo" src="icons/icon128.png" alt="Locoloader"/>
-<h1>Locoloader Extension Options</h1>
-<h3>Download Buttons</h3>
-<label><input id="btDlAllFolder" type="checkbox"/> <b>Download All</b> button saves files to separate gallery/album/playlist folder.</label>
-<label><input id="btDlFolder" type="checkbox"/> <b>Download</b> button saves file to separate gallery/album/playlist folder.</label>
-<script src="options.js"></script>
+<main>
+    <header><img src="icons/icon128.png" width="40" height="40" alt=""><h1>Locoloader settings</h1></header>
+    <section id="folder-options" aria-labelledby="download-title">
+        <h2 id="download-title">Download folders</h2>
+        <label><input id="btDlAllFolder" type="checkbox"><span><strong>Download All</strong> saves files to a separate gallery, album, or playlist folder.</span></label>
+        <label><input id="btDlFolder" type="checkbox"><span><strong>Download</strong> saves a file to a separate gallery, album, or playlist folder.</span></label>
+    </section>
+    <section id="safari-help" aria-labelledby="safari-title" hidden>
+        <h2 id="safari-title">Saving files on iPhone</h2>
+        <p>Choose a file in Locoloader to open your save queue. Tap <strong>Open file</strong> and use Safari’s Download prompt or <strong>Share → Save to Files</strong>. Return to the queue to confirm each saved file.</p>
+        <p>Safari chooses the save location. Automatic folder creation and background batch downloads aren’t available through Safari extensions.</p>
+        <p>In <strong>Settings → Apps → Safari → Extensions → Locoloader</strong>, enable the extension and allow access to Locoloader and the websites you use for extraction and media.</p>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+    <a class="return" href="https://www.locoloader.com/">Open Locoloader</a>
+</main>
 </body>
 </html>

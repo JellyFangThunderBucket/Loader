@@ -1,10 +1,37 @@
-# Locoloader Chrome Extension
+# Locoloader Browser Extension
+
+## iPhone 17 / Safari
+
+The Safari port targets iOS Safari 26+. See **[iPhone installation and Safari behavior](safari/README.md)** for the Xcode packaging command, enabling website access, saving files to Files, and the physical-device validation checklist.
+
+Safari requires a signed iOS app containing the extension; it cannot install the Chrome ZIP directly. The port adds Safari page messaging, native-first HLS playback, a tap-to-save queue, mobile layouts, and resumable session state. Automatic background downloads and download folders are unavailable through Safari’s extension API.
+
+## Development
+
+Use Node.js 22+:
+
+```sh
+npm ci
+npm run check
+npm test
+npm run build
+```
+
+Build output: `dist/chrome` and `dist/safari`. To install the unpacked Chrome build, use **Load unpacked** at `chrome://extensions` and choose `dist/chrome`. For Safari on a Mac with Xcode, run:
+
+```sh
+sh scripts/package-safari.sh com.yourname.Locoloader
+```
+
+Browser regression tests: `npx playwright install --with-deps webkit chromium`, then `npm run test:webkit`. WebKit automation uses mocked extension APIs; actual iPhone Safari installation and download behavior require device testing.
+
+## Original Chrome extension instructions
 
 ### 🛠️ Installation
-1. Click [here](https://github.com/locoloader/chrome-extension/archive/refs/heads/main.zip) to download the Locoloader extension from GitHub.
-2. Extract (unzip) the downloaded file. This creates a folder named `chrome-extension-main`. Do not delete or move this folder after installation, because the extension runs directly from it.
+1. Click [here](https://github.com/JellyFangThunderBucket/Loader/archive/refs/heads/main.zip) to download the Locoloader extension from GitHub.
+2. Extract (unzip) the downloaded file. This creates a folder named `Loader-main`. Do not delete or move this folder after installation, because the extension runs directly from it.
 3. Open the address `chrome://extensions` in your Chrome browser and turn on the `Developer mode` toggle in the top-right corner.
-4. Drag and drop the `chrome-extension-main` folder anywhere onto the extensions page to install it. Note that Windows sometimes nests the folder like this: `chrome-extension-main\chrome-extension-main`. If this happens, drag and drop only the inner folder into Chrome. If you use the outer folder, the installation will fail.
+4. Drag and drop the `Loader-main` folder anywhere onto the extensions page to install it. Note that Windows sometimes nests the folder like this: `Loader-main\Loader-main`. If this happens, drag and drop only the inner folder into Chrome. If you use the outer folder, the installation will fail.
 
 <p><img src="./img/how-to-install-chrome-extension-locally.gif" width="580" alt="How to Install the Chrome Extension Locally"></p>
 

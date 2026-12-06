@@ -1,7 +1,7 @@
 {
   "name": "Locoloader",
-  "description": "Add extra powers ⚡ to Locoloader.com!",
-  "version": "1.8.0",
+  "description": "Add extra powers \u26a1 to Locoloader.com!",
+  "version": "1.9.0",
   "manifest_version": 3,
   "permissions": [
     "tabs",
@@ -31,7 +31,10 @@
         "https://www.locoloader.com/*",
         "https://www.locoloader.test/*"
       ],
-      "js": ["extension.js"]
+      "js": [
+        "compatibility.js",
+        "extension.js"
+      ]
     }
   ],
   "externally_connectable": {

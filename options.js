@@ -1,44 +1,22 @@
-const checkBoxOptions = {
-    btDlAllFolder: document.getElementById('btDlAllFolder'),
-    btDlFolder: document.getElementById('btDlFolder'),
-};
-
-const checkBoxOptionsDefaultValues = {
-    btDlAllFolder: true,
-    btDlFolder: false,
-};
-
-const getSetCheckBoxVal = (el) => {
-    chrome.storage.local.get(el.id, (res) => {
-        if (res.hasOwnProperty(el.id)) {
-            el.checked = res[el.id];
-        } else if (checkBoxOptionsDefaultValues.hasOwnProperty(el.id)) {
-            el.checked = checkBoxOptionsDefaultValues[el.id];
+(async () => {
+    const status = document.getElementById('status');
+    if (LL.safari) {
+        document.getElementById('folder-options').hidden = true;
+        document.getElementById('safari-help').hidden = false;
+        return;
+    }
+    const defaults = { btDlAllFolder: true, btDlFolder: false };
+    try {
+        const stored = await webext.storage.local.get(Object.keys(defaults));
+        for (const [key, fallback] of Object.entries(defaults)) {
+            const checkbox = document.getElementById(key);
+            checkbox.checked = typeof stored[key] === 'boolean' ? stored[key] : fallback;
+            checkbox.addEventListener('change', async () => {
+                try {
+                    await webext.storage.local.set({ [key]: checkbox.checked });
+                    status.textContent = 'Settings saved.';
+                } catch { status.textContent = 'Settings could not be saved. Please try again.'; }
+            });
         }
-        chrome.storage.local.set({ [el.id]: el.checked });
-    });
-};
-
-const setCheckBoxVal = (el) => {
-    chrome.storage.local.set({ [el.id]: el.checked });
-    chrome.runtime.sendMessage({
-        event: 'UPDATE_OPTIONS',
-        target: 'ext',
-        option: true,
-        optionName: el.id,
-        optionVal: el.checked,
-    });
-};
-
-// Init
-for (const key in checkBoxOptions) {
-    const checkbox = checkBoxOptions[key];
-
-    // Get and set default values
-    getSetCheckBoxVal(checkbox);
-
-    // Set value on click event
-    checkbox.onclick = () => {
-        setCheckBoxVal(checkbox);
-    };
-}
+    } catch { status.textContent = 'Settings could not be loaded. Please reload this page.'; }
+})();

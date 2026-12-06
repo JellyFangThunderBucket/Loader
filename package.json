@@ -1,0 +1,18 @@
+{
+  "name": "locoloader-extension",
+  "version": "1.9.0",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:safari": "node scripts/build.mjs safari",
+    "test": "node --test --experimental-test-isolation=none tests/*.test.cjs",
+    "test:webkit": "playwright test",
+    "check": "node scripts/check.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2"
+  },
+  "engines": {
+    "node": ">=22.8"
+  }
+}

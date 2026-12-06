@@ -1,5 +1,9 @@
 'use strict';
 
+if (typeof importScripts === 'function') {
+    importScripts('compatibility.js', 'headers.js', 'safari/downloads.js');
+}
+
 // Utils
 // ---------------------------------------------
 const debug = false;
@@ -24,12 +28,19 @@ const extensionOptions = {
     btDlFolder: false,
 };
 for (const key in extensionOptions) {
-    chrome.storage.local.get(key, (res) => {
-        if (res.hasOwnProperty(key)) {
+    webext.storage.local.get(key, (res) => {
+        if (typeof res[key] === 'boolean') {
             extensionOptions[key] = res[key];
         }
     });
 }
+
+webext.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    for (const key of Object.keys(extensionOptions)) {
+        if (typeof changes[key]?.newValue === 'boolean') extensionOptions[key] = changes[key].newValue;
+    }
+});
 
 // Download
 // ---------------------------------------------
@@ -42,7 +53,7 @@ let activeBatchPort = null;
 let activeMessage = {};
 
 async function saveBatchDownloadState() {
-    const result = await chrome.storage.session.get('batch-download-id');
+    const result = await webext.storage.session.get('batch-download-id');
     const batchDownloadId = result?.['batch-download-id'];
 
     const state = {
@@ -53,13 +64,13 @@ async function saveBatchDownloadState() {
         activeMessage,
     };
 
-    await chrome.storage.session.set({ 'batch-download-id': activeBatchPort?.sender?.tab?.id || batchDownloadId });
-    await chrome.storage.session.set({ 'batch-download-state': JSON.stringify(state) });
+    await webext.storage.session.set({ 'batch-download-id': activeBatchPort?.sender?.tab?.id || batchDownloadId });
+    await webext.storage.session.set({ 'batch-download-state': JSON.stringify(state) });
     log('Batch download state saved.');
 }
 
 async function initBatchDownload(port) {
-    const result = await chrome.storage.session.get(['batch-download-id', 'batch-download-state']);
+    const result = await webext.storage.session.get(['batch-download-id', 'batch-download-state']);
     const state = JSON.parse(result?.['batch-download-state'] || null);
     const batchDownloadId = result?.['batch-download-id'];
 
@@ -85,7 +96,7 @@ async function initBatchDownload(port) {
 }
 
 async function removeBatchDownloadState() {
-    await chrome.storage.session.remove(['batch-download-id', 'batch-download-state']);
+    await webext.storage.session.remove(['batch-download-id', 'batch-download-state']);
     log('Batch download state removed.');
 }
 
@@ -130,7 +141,7 @@ function getDownloadItemInfo(downloadItem) {
 // - ALWAYS fired for native downloads, even for corrupted (404, 403, etc.).
 // - NEVER fired for corrupted non-native downloads.
 
-chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
+webext.downloads?.onDeterminingFilename?.addListener((downloadItem, suggest) => {
     log('(onDeterminingFilename) Download item:', downloadItem);
 
     // Get download info.
@@ -161,6 +172,7 @@ chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
     activeDownloadIds.add(downloadItem.id);
 
     // Add folder to filename.
+    if (!downloadInfo) return;
     let filename = downloadInfo.filename;
     if (downloadInfo.folder) {
         filename = downloadInfo.folder + '/' + filename;
@@ -175,7 +187,7 @@ chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
     if (downloadInfo.tabId) {
         // Non-native download. Close download tab, it's no longer needed.
         try {
-            chrome.tabs.remove(downloadInfo.tabId, () => {
+            webext.tabs.remove(downloadInfo.tabId, () => {
                 log('(onDeterminingFilename) Tab closed:', downloadInfo.tabId);
             });
         } catch (e) {
@@ -184,7 +196,7 @@ chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
     }
 });
 
-chrome.downloads.onChanged.addListener((downloadDelta) => {
+webext.downloads?.onChanged?.addListener((downloadDelta) => {
     log('(onChanged) Download delta:', downloadDelta);
 
     if (
@@ -194,7 +206,7 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
         // Download finished successfully.
         // - or -
         // Download was insterrupted by user or another reason.
-        chrome.downloads.search({ id: downloadDelta.id }, async (downloadItems) => {
+        webext.downloads.search({ id: downloadDelta.id }, async (downloadItems) => {
             if (!downloadItems || !downloadItems[0]) {
                 warn('(onChanged) Unexpected! Download delta has no download items!');
                 return;
@@ -250,7 +262,7 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
             if (downloadInfo?.headerInfoArr?.length) {
                 // Remove custom req/res HTTP headers for non-native downloads.
                 for (const headerInfo of downloadInfo.headerInfoArr) {
-                    removeHeaders(headerInfo.UUID);
+                    removeHeaders(headerInfo.UUID).catch(warn);
                 }
             }
 
@@ -316,27 +328,21 @@ function checkDownloadCompletion(downloadDelta, finalUrlIndex) {
         downloadIdToFilename.clear();
         activeBatchPort = null;
         removeBatchDownloadState();
-        removeHeadersAll();
+        cleanupOrphanedHeaders().catch(warn);
     }
 }
 
 function normalizeFilename(name, ext) {
-    const normalizedFileName = name.replace(/[\/\(\)]/g, '-');
-    const normalizedFileExt = ext.replace(/[\/\(\)\.]/g, '');
-    let filename = normalizedFileName + '.' + normalizedFileExt;
-
-    for (const [key, val] of filenameToDownloadInfo) {
-        if (key === filename) {
-            //  Add random chars to filename when same file is already downloading.
-            filename = normalizedFileName + '_' + randomChars() + '.' + normalizedFileExt;
-        }
-    }
-
+    const base = String(name || 'download').replace(/[\\/():*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+|[. ]+$/g, '') || 'download';
+    const extension = String(ext || '').replace(/[^a-z0-9]/gi, '');
+    const suffix = extension ? '.' + extension : '';
+    let filename = base + suffix;
+    while (filenameToDownloadInfo.has(filename)) filename = base + '_' + randomChars() + suffix;
     return filename;
 }
 
 function normalizeFolder(folder) {
-    return folder.replace(/[\(\)]/g, '-');
+    return String(folder).replace(/[\\/():*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+|[. ]+$/g, '') || 'Locoloader';
 }
 
 async function downloadLinks(message, maxConcurrentDownloads = 3) {
@@ -388,7 +394,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
         log('Non-native download.');
 
         // Find any Locoloader tab and init download from it.
-        chrome.tabs.query(
+        webext.tabs.query(
             {
                 url: ['https://www.locoloader.com/*', 'https://www.locoloader.test/*'],
             },
@@ -428,7 +434,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
 
                     // Init download.
                     await new Promise((resolve) => {
-                        chrome.downloads.download(
+                        webext.downloads.download(
                             {
                                 url,
                                 filename,
@@ -436,7 +442,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
                             },
                             (downloadId) => {
                                 if (!downloadId) {
-                                    log('Failed to initiate download:', chrome.runtime.lastError);
+                                    log('Failed to initiate download:', webext.runtime.lastError);
                                     resolve();
                                     return;
                                 }
@@ -451,7 +457,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
 
                 if (link.download === 'url') {
                     // Create empty download tab.
-                    const tab = await chrome.tabs.create({ active: false });
+                    const tab = await webext.tabs.create({ active: false });
 
                     // Set headers only to download tab.
                     headerObjArr.push({
@@ -475,7 +481,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
                     for (const headerObj of headerObjArr) {
                         headerObj.condition['tabIds'] = [tab.id];
 
-                        const headerInfo = await setHeaders(headerObj.action, headerObj.condition);
+                        const headerInfo = await setHeaders(headerObj.action, headerObj.condition, url);
                         if (headerInfo) {
                             headerInfoArr.push(headerInfo);
                         }
@@ -493,11 +499,11 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
                     log('Saved:', filename, downloadInfo);
 
                     // Update download tab.
-                    await chrome.tabs.update(tab.id, { url, active: false });
+                    await webext.tabs.update(tab.id, { url, active: false });
 
                     // Manage error tabs.
                     setTimeout(() => {
-                        chrome.tabs
+                        webext.tabs
                             .remove(tab.id)
                             .then(async () => {
                                 log('Tab closed because of error:', tab.id);
@@ -505,7 +511,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
 
                                 // Remove tab headers.
                                 for (const headerInfo of headerInfoArr) {
-                                    removeHeaders(headerInfo.UUID);
+                                    removeHeaders(headerInfo.UUID).catch(warn);
                                 }
 
                                 if (activeBatchPort) {
@@ -536,7 +542,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
                                     downloadIdToFilename.clear();
 
                                     removeBatchDownloadState();
-                                    removeHeadersAll();
+                                    cleanupOrphanedHeaders().catch(warn);
                                 }
                             })
                             .catch((err) => {
@@ -582,7 +588,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
 
             // Download
             await new Promise((resolve) => {
-                chrome.downloads.download(
+                webext.downloads.download(
                     {
                         url,
                         filename,
@@ -590,7 +596,7 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
                     },
                     (downloadId) => {
                         if (!downloadId) {
-                            log('Failed to initiate download:', chrome.runtime.lastError);
+                            log('Failed to initiate download:', webext.runtime.lastError);
                             resolve();
                             return;
                         }
@@ -609,263 +615,115 @@ async function downloadLinks(message, maxConcurrentDownloads = 3) {
 // ---------------------------------------------
 const activeFetcherTabs = new Map();
 
-function openFetcher(message, sender) {
-    return new Promise(async (resolve) => {
-        const defaultResponse = [
-            {
-                result: {
-                    event: 'PRE_EXTRACTION',
-                    target: 'app',
-                    url: message.url,
-                    headers: {},
-                    html: '',
-                    dom: '',
-                    actions: {
-                        err: [],
-                        result: [],
-                    },
-                    xhr: [],
-                    windowURL: message.windowURL,
-                },
-            },
-        ];
-
-        // Open background tab.
-        const tab = await chrome.tabs.create({ active: false });
-        activeFetcherTabs.set(sender.tab.id, tab.id);
-
-        // Set headers only to fetcher tab.
-        log('Received headers:', message.headers);
-        const headerInfoArr = [];
-
-        headerInfoArr.push(await setHeaders(
-            {
-                type: 'modifyHeaders',
-                responseHeaders: [
-                    { header: 'content-security-policy', operation: 'remove' },
-                    { header: 'content-security-policy-report-only', operation: 'remove' },
-                ],
-            },
-            {
-                tabIds: [tab.id],
-                resourceTypes: ['main_frame', 'sub_frame'],
-            },
-        ));
-
-        for (const headerObj of message.headers) {
-            headerObj.condition['tabIds'] = [tab.id];
-
-            const headerInfo = await setHeaders(headerObj.action, headerObj.condition);
-            if (headerInfo) {
-                headerInfoArr.push(headerInfo);
-            }
-        }
-
-        // Remove tab headers.
-        function cleanupHeaders(headerInfoArr) {
-            for (const headerInfo of headerInfoArr) {
-                removeHeaders(headerInfo.UUID);
-            }
-        }
-
-        // Decoded LEJP string (Locoloader extraction JSON payload).
-        async function decodeLejp(lejp) {
-            if (!lejp) {
-                return null;
-            }
-
-            try {
-                // Convert base64 URL encoded string to compressed buffer.
-                const base64 = lejp.replace(/-/g, '+').replace(/_/g, '/');
-                const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-
-                // Decompress buffer to base64 URL decoded string.
-                const stream = new Blob([bytes]).stream();
-                const decompressedStream = stream.pipeThrough(new DecompressionStream('deflate-raw'));
-                const response = new Response(decompressedStream);
-                return await response.text();
-            } catch (err) {
-                return null;
-            }
-        }
-
-        // Strip and get encoded LEJP from URL.
-        const [url, lejp] = message.url.split('##ll##');
-
-        // Update message with stripped URL and decoded LEJP.
-        message['url'] = url;
-        message['lejp'] = (await decodeLejp(decodeURIComponent(lejp))) || '';
-
-        // Update default response with stripped URL to keep consistency with fetcher.js result.
-        defaultResponse[0].result.url = url;
-
-        // Determines when fetcher runs.
-        const runAt = message.actions?.runAt === 'document_start' ? message.actions.runAt : 'document_loaded';
-        log('Run at:', runAt);
-
-        // Fetcher result.
-        let result;
-
-        if (runAt === 'document_start') {
-            // Register scripts to final tab URL.
-            await chrome.scripting.registerContentScripts([
-                {
-                    id: tab.id + '-relay',
-                    matches: [url + '*'],
-                    runAt: 'document_start',
-                    world: 'ISOLATED',
-                    js: ['fetcher-result.js'],
-                },
-                {
-                    id: tab.id + '-main',
-                    matches: [url + '*'],
-                    runAt: 'document_start',
-                    world: 'MAIN',
-                    js: ['fetcher.js'],
-                },
-            ]);
-
-            // Prepare tab URL with fetcher arguments.
-            const tabUrl = new URL(url);
-            tabUrl.hash = `fetcher-arg=${btoa(encodeURIComponent(JSON.stringify(message)))}`;
-
-            // Open tab URL with fetcher arguments and wait for fetcher result.
-            result = await new Promise((resolve) => {
-                const timeoutId = setTimeout(() => {
-                    cleanup();
-                    resolve(defaultResponse);
-                    log(`Timeout: Fetcher in tab ${tab.id} never returned a result.`);
-                }, 65000);
-
-                const messageListener = (msg, sender) => {
-                    if (sender.tab?.id === tab.id && msg.target === 'ext' && msg.event === 'FETCHER_RESULT') {
-                        cleanup();
-                        resolve([{ result: msg.data }]);
-                    }
-                };
-
-                function closeListener(closedTabId) {
-                    if (closedTabId === tab.id) {
-                        cleanup();
-                        resolve(defaultResponse);
-                        log(`Tab ${tab.id} closed prematurely.`);
-                    }
-                }
-
-                function cleanup() {
-                    activeFetcherTabs.delete(sender.tab.id);
-                    chrome.runtime.onMessage.removeListener(messageListener);
-                    chrome.tabs.onRemoved.removeListener(closeListener);
-                    clearTimeout(timeoutId);
-                }
-
-                chrome.runtime.onMessage.addListener(messageListener);
-                chrome.tabs.onRemoved.addListener(closeListener);
-                chrome.tabs.update(tab.id, { url: tabUrl.toString(), active: false });
-            });
-        }
-
-        if (runAt === 'document_loaded') {
-            // Open tab, wait for URL update and content load.
-            const isTabLoaded = await new Promise((resolve) => {
-                const timeoutId = setTimeout(() => {
-                    cleanup();
-                    resolve(false);
-                    log(`Timeout: Tab ${tab.id} took too long to load.`);
-                }, 65000);
-
-                function updateListener(tabId, changeInfo, currentTab) {
-                    if (tabId === tab.id && changeInfo.status === 'complete') {
-                        if (currentTab.url && currentTab.url !== 'about:blank' && currentTab.url !== 'about:newtab') {
-                            cleanup();
-                            resolve(true);
-                            log(`Tab ${tab.id} loading complete.`);
-                        }
-                    }
-                }
-
-                function closeListener(closedTabId) {
-                    if (closedTabId === tab.id) {
-                        cleanup();
-                        resolve(false);
-                        log(`Tab ${tab.id} closed prematurely.`);
-                    }
-                }
-
-                function cleanup() {
-                    chrome.tabs.onUpdated.removeListener(updateListener);
-                    chrome.tabs.onRemoved.removeListener(closeListener);
-                    clearTimeout(timeoutId);
-                }
-
-                chrome.tabs.onUpdated.addListener(updateListener);
-                chrome.tabs.onRemoved.addListener(closeListener);
-                chrome.tabs.update(tab.id, { url, active: false });
-            });
-
-            if (!isTabLoaded) {
-                // Tab has been closed prematurely or timed-out.
-                activeFetcherTabs.delete(sender.tab.id);
-                cleanupHeaders(headerInfoArr);
-                return resolve(defaultResponse);
-            }
-
-            // Configure fetcher.
-            const injectionResult = await ensureExecuteScript({
-                world: 'MAIN',
-                target: { tabId: tab.id },
-                func: (message) => {
-                    document.LLmessage = message;
-                },
-                args: [message],
-            });
-            if (!injectionResult) {
-                log(`Injecting fetcher config failed.`);
-                activeFetcherTabs.delete(sender.tab.id);
-                cleanupHeaders(headerInfoArr);
-                return resolve(defaultResponse);
-            }
-
-            // Run fetcher and get result.
-            result = await ensureExecuteScript({
-                world: 'MAIN',
-                target: { tabId: tab.id },
-                files: ['fetcher.js'],
-            });
-        }
-
-        log('Tab in background.js received result from fetcher.js:', result);
-
-        // Cleanup.
-        if (runAt === 'document_start') {
-            // Remove registered tab scripts.
-            await chrome.scripting.unregisterContentScripts({ ids: [tab.id + '-relay', tab.id + '-main'] });
-        }
-
-        activeFetcherTabs.delete(sender.tab.id);
-        cleanupHeaders(headerInfoArr);
-
+async function openFetcher(message, sender) {
+    message = structuredClone(message);
+    const [rawURL, encodedLejp] = message.url.split('##ll##');
+    const url = LL.httpURL(rawURL).href;
+    message.url = url;
+    message.lejp = '';
+    if (encodedLejp) {
         try {
-            // Close fetcher tab.
-            await chrome.tabs.remove(tab.id);
-        } catch (err) {
-            // Tab has been closed prematurely.
-            return resolve(defaultResponse);
+            const base64 = decodeURIComponent(encodedLejp).replace(/-/g, '+').replace(/_/g, '/');
+            const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+            message.lejp = await new Response(new Blob([bytes]).stream()
+                .pipeThrough(new DecompressionStream('deflate-raw'))).text();
+        } catch { /* The extraction payload is optional. */ }
+    }
+    const fallback = [{ result: LL.errorResponse(message, new Error('The page could not be extracted. Check website access in Safari extension settings.')) }];
+    const sourceTabId = sender.tab?.id;
+    if (!Number.isInteger(sourceTabId)) return fallback;
+    // Only one extraction tab belongs to a source tab at a time.
+    const previous = activeFetcherTabs.get(sourceTabId);
+    if (previous) await webext.tabs.remove(previous).catch(() => {});
+    const tab = await webext.tabs.create({ active: false });
+    activeFetcherTabs.set(sourceTabId, tab.id);
+    const headerInfoArr = [];
+    const scriptIds = [`ll-${tab.id}-relay`, `ll-${tab.id}-main`];
+    const timers = [];
+    try {
+        for (const header of [
+            { action: { type: 'modifyHeaders', responseHeaders: [
+                { header: 'content-security-policy', operation: 'remove' },
+                { header: 'content-security-policy-report-only', operation: 'remove' },
+            ] }, condition: { resourceTypes: ['main_frame', 'sub_frame'] } },
+            ...(Array.isArray(message.headers) ? message.headers : []),
+        ]) {
+            const info = await setHeaders(header.action, { ...header.condition, tabIds: [tab.id] }, url);
+            if (info) headerInfoArr.push(info);
         }
-
-        // If response contains reFetch attribute, it means that page should be re-fetched.
-        if (result?.[0]?.result?.reFetch) {
-            setTimeout(async () => {
-                // Only re-fetch once.
-                message['doNotReFetch'] = true;
-
-                // Re-open, re-fetch and return result from fetcher.js.
-                resolve(await openFetcher(message, sender));
-            }, 2000);
+        let result;
+        if (message.actions?.runAt === 'document_start') {
+            // Match patterns omit fragments. The relay listens in the isolated
+            // world; the extractor executes in the page world.
+            const pattern = new URL(url);
+            pattern.hash = '';
+            await webext.scripting.registerContentScripts([
+                { id: scriptIds[0], matches: [pattern.href + '*'], runAt: 'document_start',
+                    js: ['fetcher-result.js'], world: 'ISOLATED', persistAcrossSessions: false },
+                { id: scriptIds[1], matches: [pattern.href + '*'], runAt: 'document_start',
+                    js: ['fetcher.js'], world: 'MAIN', persistAcrossSessions: false },
+            ]);
+            const destination = new URL(url);
+            destination.hash = `fetcher-arg=${btoa(encodeURIComponent(JSON.stringify(message)))}`;
+            result = await waitForFetcherTab(tab.id, destination.href, true, fallback);
         } else {
-            // Return result from fetcher.js.
-            resolve(result);
+            const loaded = await waitForFetcherTab(tab.id, url, false, false);
+            if (!loaded) return fallback;
+            const configured = await ensureExecuteScript({
+                world: 'MAIN', target: { tabId: tab.id },
+                func: config => { document.LLmessage = config; }, args: [message],
+            });
+            if (!configured) return fallback;
+            result = await Promise.race([
+                ensureExecuteScript({ world: 'MAIN', target: { tabId: tab.id }, files: ['fetcher.js'] }),
+                new Promise(resolve => { const timer = setTimeout(() => resolve(fallback), 60000); timers.push(timer); }),
+            ]);
         }
+        if (result?.[0]?.result?.reFetch && !message.doNotReFetch) {
+            // Cleanup runs before a retry, so no stale tab or rule survives it.
+            message.doNotReFetch = true;
+        } else {
+            return result || fallback;
+        }
+    } catch (error) {
+        return [{ result: LL.errorResponse(message, error) }];
+    } finally {
+        for (const timer of timers) clearTimeout(timer);
+        timers.length = 0;
+        if (activeFetcherTabs.get(sourceTabId) === tab.id) activeFetcherTabs.delete(sourceTabId);
+        await webext.scripting.unregisterContentScripts({ ids: scriptIds }).catch(() => {});
+        await Promise.all(headerInfoArr.map(info => removeHeaders(info.UUID)));
+        await webext.tabs.remove(tab.id).catch(() => {});
+    }
+    return openFetcher(message, sender);
+}
+
+function waitForFetcherTab(tabId, url, expectResult, fallback) {
+    return new Promise(resolve => {
+        let settled = false;
+        const done = result => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            webext.tabs.onUpdated.removeListener(updated);
+            webext.tabs.onRemoved.removeListener(closed);
+            webext.runtime.onMessage.removeListener(received);
+            resolve(result);
+        };
+        const updated = (id, change, tab) => {
+            if (!expectResult && id === tabId && change.status === 'complete' &&
+                /^https?:/.test(tab.url || '')) done(true);
+        };
+        const closed = id => { if (id === tabId) done(fallback); };
+        const received = (message, sender) => {
+            if (expectResult && sender.tab?.id === tabId && (sender.frameId === undefined || sender.frameId === 0) &&
+                message?.target === 'ext' && message.event === 'FETCHER_RESULT') done([{ result: message.data }]);
+        };
+        const timer = setTimeout(() => done(fallback), 65000);
+        webext.tabs.onUpdated.addListener(updated);
+        webext.tabs.onRemoved.addListener(closed);
+        webext.runtime.onMessage.addListener(received);
+        webext.tabs.update(tabId, { url, active: false }).catch(() => done(fallback));
     });
 }
 
@@ -874,7 +732,7 @@ async function ensureExecuteScript(scriptOptions, maxRetries = 5, delayMs = 50) 
 
     for (let i = 0; i < maxRetries; i++) {
         try {
-            return await chrome.scripting.executeScript(scriptOptions);
+            return await webext.scripting.executeScript(scriptOptions);
         } catch (error) {
             lastError = error;
             await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -887,41 +745,25 @@ async function ensureExecuteScript(scriptOptions, maxRetries = 5, delayMs = 50) 
 
 // Listening to message
 // ---------------------------------------------
-chrome.runtime.onMessage.addListener((message, sender) => {
-    log('Background.js received message from content script:', message);
-    log('Sender:', sender);
-    log('Runtime ID:', chrome.runtime.id);
-
-    // Allow only trusted messages.
-    if (
-        sender.origin !== 'https://www.locoloader.com' &&
-        sender.origin !== 'https://www.locoloader.test' &&
-        sender.id !== chrome.runtime.id
-    ) {
-        return;
-    }
-
-    // Accept only message addressed to extension.
-    if (message.target !== 'ext') {
-        return;
-    }
-
-    // Set options.
-    if (message.event === 'UPDATE_OPTIONS') {
-        extensionOptions[message.optionName] = message.optionVal;
-    }
-});
-
-// Listening to an external message
-// ---------------------------------------------
-chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
-    log('Background.js received message from sender:', sender);
-    log('Background.js received message from app.js:', message);
-
-    // Allow only trusted messages.
-    if (sender.origin !== 'https://www.locoloader.com' && sender.origin !== 'https://www.locoloader.test') {
+function receiveMessage(message, sender, sendResponse) {
+    if (!message || message.target !== 'ext') return;
+    const ownPage = sender.id === webext.runtime.id &&
+        sender.url?.startsWith(webext.runtime.getURL(''));
+    if (ownPage && message.event?.startsWith('SAFARI_DOWNLOAD_')) {
+        SafariDownloads.handle(message, sender).then(sendResponse, error => sendResponse({ error: error.message }));
         return true;
     }
+    if (ownPage && message.event === 'UPDATE_OPTIONS') {
+        if (Object.hasOwn(extensionOptions, message.optionName) && typeof message.optionVal === 'boolean') {
+            extensionOptions[message.optionName] = message.optionVal;
+        }
+        return;
+    }
+    if (!LL.trustedSender(sender)) return;
+    if (message.type !== 'ext-fetch' && message.type !== 'ext-tab') return;
+    try { LL.httpURL(message.url.split('##ll##')[0]); }
+    catch (error) { sendResponse(LL.errorResponse(message, error)); return; }
+    const fail = error => sendResponse(LL.errorResponse(message, error));
 
     if (message.type === 'ext-fetch') {
         const job = async () => {
@@ -938,7 +780,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
             let requestHeaders = [];
 
             // ...other HTTP headers
-            if (message.fetchOptions.headers && Object.keys(message.fetchOptions.headers)) {
+            if (message.fetchOptions?.headers && Object.keys(message.fetchOptions.headers)) {
                 for (const [key, val] of Object.entries(message.fetchOptions.headers)) {
                     requestHeaders.push({
                         header: key,
@@ -949,7 +791,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
             }
 
             // ...referer
-            if (message.fetchOptions.referrer) {
+            if (message.fetchOptions?.referrer) {
                 requestHeaders.push({
                     header: 'Referer',
                     operation: 'set',
@@ -958,7 +800,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
             }
 
             // ...referer policy
-            if (message.fetchOptions.referrerPolicy) {
+            if (message.fetchOptions?.referrerPolicy) {
                 requestHeaders.push({
                     header: 'Referrer-Policy',
                     operation: 'set',
@@ -981,24 +823,14 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
                 );
             }
 
-            let fetchResponse = null;
+            let fetchResponse;
             try {
-                // Send request.
-                fetchResponse = await fetch(message.url, message.fetchOptions ? message.fetchOptions : {});
-            } catch (e) {}
-
-            // Remove request headers.
-            if (typeof headerInfo.UUID !== 'undefined') {
-                removeHeaders(headerInfo.UUID);
+                fetchResponse = await fetch(message.url, { ...message.fetchOptions, signal: AbortSignal.timeout(60000) });
+                pageObj.html = await fetchResponse.text();
+            } finally {
+                if (headerInfo?.UUID !== undefined) await removeHeaders(headerInfo.UUID).catch(warn);
             }
 
-            if (!fetchResponse) {
-                sendResponse(pageObj);
-                return;
-            }
-
-            // ...get page HTML
-            pageObj.html = await fetchResponse.text();
 
             // ...get page HTTP headers
             pageObj.headers = Object.fromEntries(fetchResponse.headers.entries());
@@ -1007,7 +839,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
             sendResponse(pageObj);
         };
 
-        job();
+        job().catch(fail);
     }
 
     if (message.type === 'ext-tab') {
@@ -1019,29 +851,30 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
             sendResponse(pageObj ? pageObj[0]?.result : { event: 'PRE_EXTRACTION', target: 'app', html: '' });
         };
 
-        job();
+        job().catch(fail);
     }
 
-    // Mandatory: Keeps message channel open for async response.
+    // Keep the channel open for asynchronous extraction responses.
     return true;
-});
+}
+webext.runtime.onMessage.addListener(receiveMessage);
+webext.runtime.onMessageExternal?.addListener(receiveMessage);
 
-chrome.runtime.onConnectExternal.addListener((port) => {
+function connectApp(port) {
+    if (!LL.trustedSender(port.sender)) return;
     log('Background.js connected to app.js:', port);
 
     // Allow only trusted connections.
-    if (port.sender.origin !== 'https://www.locoloader.com' && port.sender.origin !== 'https://www.locoloader.test') {
-        return;
-    }
+
 
     // State should be stored only for batch downloads.
-    initBatchDownload(port);
+    if (!LL.safari) initBatchDownload(port).catch(warn);
 
     port.onDisconnect.addListener(() => {
         log('Port disconneted.');
 
-        if (chrome.runtime.lastError) {
-            log('Port disconnected:', chrome.runtime.lastError.message);
+        if (webext.runtime.lastError) {
+            log('Port disconnected:', webext.runtime.lastError.message);
         }
 
         if (activeBatchPort?.sender?.tab?.id === port.sender.tab.id) {
@@ -1053,7 +886,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
         // Close active fetcher tabs from this sender.
         const tabId = activeFetcherTabs.get(port.sender.tab.id);
         if (tabId) {
-            chrome.tabs.remove(tabId).catch((err) => {
+            webext.tabs.remove(tabId).catch((err) => {
                 log('Failed to close fetcher tab:', err);
             });
             activeFetcherTabs.delete(port.sender.tab.id);
@@ -1061,7 +894,15 @@ chrome.runtime.onConnectExternal.addListener((port) => {
     });
 
     port.onMessage.addListener((message) => {
+        if (!message || message.target !== 'ext') return;
         log('RECEIVED:', message);
+        if (LL.safari && ['START_DOWNLOAD', 'START_BATCH_DOWNLOAD', 'STOP_BATCH_DOWNLOAD'].includes(message.event)) {
+            SafariDownloads.fromApp(message, port).catch(error => {
+                warn(error);
+                port.postMessage({ target: 'app', event: 'DOWNLOAD_PROGRESS', finished: true, remainingLinks: message.links?.length || 0 });
+            });
+            return;
+        }
 
         if (message.event === 'START_DOWNLOAD') {
             if (activeBatchPort) {
@@ -1094,7 +935,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
 
         if (message.event === 'STOP_BATCH_DOWNLOAD') {
             // Stop current downloads.
-            activeDownloadIds.forEach((id) => chrome.downloads.cancel(id));
+            activeDownloadIds.forEach((id) => webext.downloads.cancel(id));
             activeDownloadIds.clear();
 
             // Notify app to update UI.
@@ -1113,7 +954,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
             // Close active fetcher tabs from this sender.
             const tabId = activeFetcherTabs.get(port.sender.tab.id);
             if (tabId) {
-                chrome.tabs.remove(tabId).catch((err) => {
+                webext.tabs.remove(tabId).catch((err) => {
                     log('Failed to close fetcher tab:', err);
                 });
                 activeFetcherTabs.delete(port.sender.tab.id);
@@ -1121,71 +962,51 @@ chrome.runtime.onConnectExternal.addListener((port) => {
         }
 
         if (message.event === 'PREVIEW') {
-            const job = async () => {
-                // Determine preview tab URL.
-                let tabUrl = message.previewURL;
-
-                if (
-                    message.player === 'true' ||
-                    (message.extActions && message.extActions.playerPreview) ||
-                    message.linkType === 'raw'
-                ) {
-                    // Use player.html for preview instead of native player.
-                    const previewId = 'preview_' + crypto.randomUUID();
-                    tabUrl = chrome.runtime.getURL(`player.html?data=${message.linkType}&previewId=${previewId}`);
-                    await chrome.storage.session.set({ [previewId]: message.previewURL });
-                }
-
-                // Set preview link headers retrieved from extension actions.
-                const headerObjArr = [];
-                if (message.extActions && message.extActions.headers) {
-                    if (message.extActions.headers.preview && message.extActions.headers.preview.length) {
-                        for (const index in message.extActions.headers.preview) {
-                            decodeCookies(message.extActions.headers.preview[index]);
-                            headerObjArr.push(message.extActions.headers.preview[index]);
-                        }
-                    } else if (message.extActions.headers.both && message.extActions.headers.both.length) {
-                        for (const index in message.extActions.headers.both) {
-                            decodeCookies(message.extActions.headers.both[index]);
-                            headerObjArr.push(message.extActions.headers.both[index]);
-                        }
-                    }
-                }
-
-                // Create empty preview tab.
-                const tab = await chrome.tabs.create({ active: false });
-
-                // Set headers only to preview tab.
-                const headerInfoArr = [];
-                for (const headerObj of headerObjArr) {
-                    headerObj.condition['tabIds'] = [tab.id];
-
-                    const headerInfo = await setHeaders(headerObj.action, headerObj.condition);
-                    if (headerInfo) {
-                        headerInfoArr.push(headerInfo);
-                    }
-                }
-
-                const closeTabListener = (tabId) => {
-                    if (tabId === tab.id) {
-                        // Remove declarativeNetRequest session rules (remove preview link headers).
-                        for (const headerInfo of headerInfoArr) {
-                            removeHeaders(headerInfo.UUID);
-                        }
-                        chrome.tabs.onRemoved.removeListener(closeTabListener);
-                        log('Preview tab closed id:', tabId);
-                    }
-                };
-
-                chrome.tabs.onRemoved.addListener(closeTabListener);
-
-                // Update preview tab.
-                await chrome.tabs.update(tab.id, { url: tabUrl, active: true });
-            };
-
-            job();
+            openPreview(message).catch(warn);
         }
     });
+}
+webext.runtime.onConnect.addListener(connectApp);
+webext.runtime.onConnectExternal?.addListener(connectApp);
+
+
+
+async function openPreview(message) {
+    if (!['raw', 'url'].includes(message.linkType)) throw new Error('Invalid preview type.');
+    let previewId;
+    let tab;
+    const rules = [];
+    let tabUrl = message.linkType === 'raw' ? '' : LL.httpURL(message.previewURL).href;
+    try {
+        if ((LL.safari && message.fileType !== 'image') || message.player === 'true' ||
+            message.extActions?.playerPreview || message.linkType === 'raw') {
+            previewId = 'preview_' + crypto.randomUUID();
+            await webext.storage.session.set({ [previewId]: message.previewURL });
+            tabUrl = webext.runtime.getURL(`player.html?data=${message.linkType}&previewId=${previewId}`);
+        }
+        tab = await webext.tabs.create({ active: false });
+        if (previewId) await webext.storage.session.set({ ['preview-tab-' + tab.id]: previewId });
+        const headers = message.extActions?.headers;
+        for (const header of (headers?.preview?.length ? headers.preview : headers?.both) || []) {
+            const copy = structuredClone(header);
+            decodeCookies(copy);
+            const rule = await setHeaders(copy.action, { ...copy.condition, tabIds: [tab.id] },
+                message.linkType === 'url' ? message.previewURL : undefined);
+            if (rule) rules.push(rule);
+        }
+        await webext.tabs.update(tab.id, { url: tabUrl, active: true });
+    } catch (error) {
+        await Promise.all(rules.map(rule => removeHeaders(rule.UUID)));
+        if (previewId) await webext.storage.session.remove(previewId);
+        if (tab) await webext.tabs.remove(tab.id).catch(() => {});
+        throw error;
+    }
+}
+
+webext.tabs.onRemoved.addListener(async tabId => {
+    const key = 'preview-tab-' + tabId;
+    const state = await webext.storage.session.get(key);
+    if (state[key]) await webext.storage.session.remove([key, state[key]]);
 });
 
 // HTTP request / response modifications
@@ -1193,9 +1014,9 @@ chrome.runtime.onConnectExternal.addListener((port) => {
 
 // Decode HTTP request cookie header value.
 function decodeCookies(headersObj) {
-    if (headersObj.action && headersObj.action.requestHeaders) {
+    if (headersObj?.action?.requestHeaders) {
         for (const key in headersObj.action.requestHeaders) {
-            if (headersObj.action.requestHeaders[key].header === 'cookie') {
+            if (headersObj.action.requestHeaders[key].header?.toLowerCase() === 'cookie') {
                 headersObj.action.requestHeaders[key].value = decodeURIComponent(
                     headersObj.action.requestHeaders[key].value,
                 );
@@ -1204,155 +1025,10 @@ function decodeCookies(headersObj) {
     }
 }
 
-// Initial HTTP headers state.
-let headerCount = 0;
-let headerHash = {};
-
-// Fast and good enough hashing function to generate HTTP header UUID.
-function hash(string) {
-    let hash = 0;
-    for (let i = 0; i < string.length; i++) {
-        hash = (hash << 5) - hash + string.charCodeAt(i);
-        hash |= 0;
-    }
-    return hash >>> 0;
-}
-
-// Set declarativeNetRequest HTTP headers
-async function setHeaders(action, condition) {
-    if (!action || !condition) {
-        // Cannot update session rules without both action and condition.
-        return;
-    }
-
-    // Remove disallowed headers.
-    sanitizeHeaders(action.requestHeaders);
-    sanitizeHeaders(action.responseHeaders);
-
-    // Generate header uid.
-    const jsonString = JSON.stringify({ action, condition });
-    const headerUUID = hash(jsonString);
-
-    // Do not set same header multiple times.
-    if (headerHash[headerUUID]) {
-        return headerHash[headerUUID];
-    }
-
-    // Update number of active headers.
-    headerCount++;
-
-    // Header info JSON.
-    const headerInfo = {
-        id: headerCount,
-        UUID: headerUUID,
-    };
-
-    // Store active header info.
-    headerHash[headerUUID] = headerInfo;
-
-    log('Set headers (ruleId):', headerInfo.id);
-    log('Set headers (hash):', headerInfo.UUID);
-    log('Set headers (action):', action);
-    log('Set headers (condition):', condition);
-
-    // Set HTTP header.
-    await chrome.declarativeNetRequest.updateSessionRules({
-        addRules: [
-            {
-                id: headerInfo.id,
-                priority: 1,
-                action,
-                condition,
-            },
-        ],
-        removeRuleIds: [headerInfo.id],
-    });
-
-    // Return header info.
-    return headerInfo;
-}
-
-// Ensure disallowed headers are removed.
-function sanitizeHeaders(headerArr) {
-    const DISALLOWED_HEADERS = new Set([
-        // Framing and Sniffing Protections.
-        'x-frame-options',
-        'x-content-type-options',
-        'x-xss-protection',
-
-        // Cross-Origin Isolation.
-        'cross-origin-embedder-policy',
-        'cross-origin-opener-policy',
-        'cross-origin-resource-policy',
-
-        // CORS Headers.
-        'access-control-allow-origin',
-        'access-control-allow-credentials',
-        'access-control-allow-methods',
-        'access-control-allow-headers',
-
-        // Feature Permissions
-        'permissions-policy',
-        'feature-policy',
-    ]);
-
-    if (Array.isArray(headerArr)) {
-        for (let i = headerArr.length - 1; i >= 0; i--) {
-            const item = headerArr[i];
-            if (typeof item?.header === 'string' && DISALLOWED_HEADERS.has(item.header.toLowerCase())) {
-                headerArr.splice(i, 1);
-            }
-        }
-    }
-}
-
-// Remove declarativeNetRequest HTTP headers.
-function removeHeaders(headerUUID) {
-    // Do not try removing non-existing headers.
-    if (!headerHash[headerUUID]) {
-        return;
-    }
-
-    log('Remove headers (ruleId):', headerHash[headerUUID].id);
-    log('Remove headers (hash):', headerHash[headerUUID].UUID);
-
-    chrome.declarativeNetRequest.updateSessionRules({
-        removeRuleIds: [headerHash[headerUUID].id],
-    });
-
-    delete headerHash[headerUUID];
-    headerCount--;
-}
-
-// Remove all declarativeNetRequest HTTP headers.
-async function removeHeadersAll() {
-    for (const key in headerHash) {
-        removeHeaders(headerHash[key].UUID, true);
-    }
-
-    const existingRules = await chrome.declarativeNetRequest.getSessionRules();
-    const existingRuleIds = existingRules.map((rule) => rule.id);
-    chrome.declarativeNetRequest.updateSessionRules({
-        removeRuleIds: existingRuleIds,
-    });
-
-    log('All headers removed:', headerCount);
-}
-
-// Remove all declarativeNetRequest session rules.
-removeHeadersAll();
-
-// Debug matched net requests.
-// This feature requires 'declarativeNetRequestFeedback' permission in manifest.json.
-// todo Comment this out for production.
-// chrome.declarativeNetRequest.onRuleMatchedDebug.addListener((info) => {
-//     log("onRuleMatchedDebug:", info);
-// });
-
 // Extension management.
 // ---------------------------------------------
-chrome.runtime.onInstalled.addListener((details) => {
-    chrome.tabs.query(
+webext.runtime.onInstalled.addListener((details) => {
+    webext.tabs.query(
         {
             url: ['https://www.locoloader.com/*', 'https://www.locoloader.test/*'],
         },
@@ -1360,19 +1036,19 @@ chrome.runtime.onInstalled.addListener((details) => {
             if (
                 !tabs.length &&
                 details.reason &&
-                chrome.runtime.OnInstalledReason &&
-                chrome.runtime.OnInstalledReason.INSTALL &&
-                details.reason === chrome.runtime.OnInstalledReason.INSTALL
+                webext.runtime.OnInstalledReason &&
+                webext.runtime.OnInstalledReason.INSTALL &&
+                details.reason === webext.runtime.OnInstalledReason.INSTALL
             ) {
                 // Open Locoloader page upon installation if no other Locoloader pages are open.
-                chrome.tabs.create({ url: 'https://www.locoloader.com' });
+                webext.tabs.create({ url: 'https://www.locoloader.com' });
             }
 
             // Reload Locoloader pages when user installs extension.
             for (const tab of tabs) {
                 setTimeout(() => {
                     log('Tab reloaded:' + tab.id);
-                    chrome.tabs.reload(tab.id);
+                    webext.tabs.reload(tab.id);
                 }, 100);
             }
         },
@@ -1380,9 +1056,9 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 
 // Reload Locoloader pages when user enables extension.
-chrome.management.onEnabled.addListener((extension) => {
-    if (extension.id === chrome.runtime.id) {
-        chrome.tabs.query(
+webext.management?.onEnabled?.addListener((extension) => {
+    if (extension.id === webext.runtime.id) {
+        webext.tabs.query(
             {
                 url: ['https://www.locoloader.com/*', 'https://www.locoloader.test/*'],
             },
@@ -1390,7 +1066,7 @@ chrome.management.onEnabled.addListener((extension) => {
                 for (const tab of tabs) {
                     setTimeout(() => {
                         log('Tab reloaded:' + tab.id);
-                        chrome.tabs.reload(tab.id);
+                        webext.tabs.reload(tab.id);
                     }, 100);
                 }
             },
@@ -1399,6 +1075,6 @@ chrome.management.onEnabled.addListener((extension) => {
 });
 
 // Automatically update extension as soon as possible.
-chrome.runtime.onUpdateAvailable.addListener(() => {
-    chrome.runtime.reload();
+webext.runtime.onUpdateAvailable?.addListener(() => {
+    webext.runtime.reload();
 });
