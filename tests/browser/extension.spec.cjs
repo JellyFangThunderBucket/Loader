@@ -27,6 +27,21 @@ test('real Chromium extension loads its worker, content script, options and prev
         }), id);
         expect(extracted.event).toBe('PRE_EXTRACTION');
         expect(extracted.actions.err.join(' ')).toContain('Only HTTP and HTTPS');
+        // Exercise the actual scripting API in both execution modes, including
+        // the document-start relay. No remote extraction service is involved.
+        for (const runAt of ['document_loaded', 'document_start']) {
+            const result = await page.evaluate(({ id, runAt }) => new Promise(resolve => {
+                chrome.runtime.sendMessage(id, {
+                    target: 'ext', type: 'ext-tab',
+                    url: 'http://127.0.0.1:3100/tests/fixtures/extract.html',
+                    actions: { runAt, waitFor: '#result', fill: ['#value', 0], element: '#result' },
+                }, resolve);
+            }), { id, runAt });
+            expect(result.event).toBe('PRE_EXTRACTION');
+            expect(result.html).toContain('Local extraction fixture');
+            expect(result.dom).toEqual(['<p id="result">Local extraction fixture</p>']);
+            expect(result.actions.err).toEqual([]);
+        }
         await page.goto(`chrome-extension://${id}/options.html`);
         await expect(page.locator('#btDlAllFolder')).toBeChecked();
         await page.locator('#btDlFolder').check();
