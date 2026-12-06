@@ -10,6 +10,7 @@
     let hls;
     let source;
     let useHls = false;
+    let isHls = false;
     let networkRetries = 0;
     let mediaRetries = 0;
     let loadTimer;
@@ -38,7 +39,7 @@
     video.addEventListener('error', () => {
         // Safari's native HLS can reject blob manifests; newer iOS versions can
         // fall back to hls.js using Managed Media Source for those streams.
-        if (!useHls && source && globalThis.Hls?.isSupported()) {
+        if (isHls && !useHls && source && globalThis.Hls?.isSupported()) {
             startHls();
         } else showError('This preview could not be loaded. Check website permissions, your connection, or extract a fresh link.');
     });
@@ -80,7 +81,7 @@
         const value = result?.[previewId];
         if (typeof value !== 'string' || !value) throw new Error('This preview session has expired. Open it again from Locoloader.');
         // Do not delete the source on first read: reload/retry must keep working.
-        let isHls = linkType === 'raw';
+        isHls = linkType === 'raw';
         if (isHls) {
             const bytes = Uint8Array.from(atob(value), char => char.charCodeAt(0));
             const manifest = new TextDecoder().decode(bytes);

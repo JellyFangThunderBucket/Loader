@@ -47,11 +47,14 @@ test('real Chromium extension loads its worker, content script, options and prev
         await page.locator('#btDlFolder').check();
         await page.reload();
         await expect(page.locator('#btDlFolder')).toBeChecked();
+        await context.route('https://example.com/**', route => route.fulfill({ status: 404, body: 'Expired media fixture' }));
         await worker.evaluate(() => chrome.storage.session.set({ preview_test: 'https://example.com/video.mp4' }));
         await page.goto(`chrome-extension://${id}/player.html?data=url&previewId=preview_test`);
         await expect(page.locator('#video')).toHaveAttribute('src', 'https://example.com/video.mp4');
+        await expect(page.locator('#status')).toContainText('This preview could not be loaded');
         await page.reload();
         await expect(page.locator('#video')).toHaveAttribute('src', 'https://example.com/video.mp4');
+        await expect(page.locator('#status')).toContainText('This preview could not be loaded');
         expect(errors).toEqual([]);
     } finally {
         await context.close();
